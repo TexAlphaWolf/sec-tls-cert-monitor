@@ -5,11 +5,17 @@
 Needs internet access. It asserts only what each host is built to demonstrate and prints the
 rest for a human to read. The run is not part of the normal CI because it depends on a third
 party staying up; the Live workflow runs it weekly.
+
+A host that cannot be reached is tried once more after a pause; if it is still unreachable its
+case is skipped, not failed: an outage at badssl.com says nothing about tlswatch. The run fails
+only when a reachable host contradicts what it is built to show, or when no host could be
+reached at all.
 """
 
 from __future__ import annotations
 
 import sys
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
@@ -97,12 +103,35 @@ CASES = [
 ]
 
 
+RETRY_AFTER = 30  # seconds before an unreachable host is tried again
+
+
 def main() -> int:
-    reports = scan_all([parse_target(c.target) for c in CASES], workers=6, timeout=15)
+    targets = [parse_target(c.target) for c in CASES]
+    reports = scan_all(targets, workers=6, timeout=15)
+    again = [
+        i
+        for i, (c, r) in enumerate(zip(CASES, reports, strict=True))
+        if r.error and not c.informational
+    ]
+    if again:
+        print(f"{len(again)} host(s) unreachable; trying them again in {RETRY_AFTER} s")
+        time.sleep(RETRY_AFTER)
+        for i, report in zip(
+            again, scan_all([targets[i] for i in again], workers=6, timeout=15), strict=True
+        ):
+            reports[i] = report
     failures = 0
+    skipped = 0
+    asserted = sum(1 for c in CASES if not c.informational)
     print(f"{'host':<34} {'grade':>5}  result")
     for case, report in zip(CASES, reports, strict=True):
         found = {f.id for f in report.findings}
+        if report.error and not case.informational:
+            skipped += 1
+            print(f"{case.target:<34} {'-':>5}  skipped: unreachable twice  ({case.what})")
+            print(f"{'':<42}{report.error}")
+            continue
         problems = []
         if case.any_of and not (case.any_of & found):
             problems.append(f"expected one of {sorted(case.any_of)}")
@@ -110,8 +139,6 @@ def main() -> int:
             problems.append(f"unexpected {sorted(case.absent & found)}")
         if case.check is not None and not case.check(report):
             problems.append("certificate fields differ from what the host is built to show")
-        if report.error and not case.informational:
-            problems.append(f"unreachable: {report.error}")
         status = (
             "info" if case.informational else ("FAIL: " + "; ".join(problems) if problems else "ok")
         )
@@ -120,7 +147,10 @@ def main() -> int:
         # Always show why a host got its grade, so a surprising one can be read, not guessed at.
         reasons = ", ".join(f.id for f in report.findings if f.severity != "info") or "no findings"
         print(f"{'':<42}{reasons}{'; ' + report.error if report.error else ''}")
-    print(f"\nchecks failed: {failures}")
+    print(f"\nchecks failed: {failures}; skipped (host unreachable): {skipped} of {asserted}")
+    if skipped == asserted:
+        print("no host could be reached: nothing was checked")
+        return 1
     return 1 if failures else 0
 
 

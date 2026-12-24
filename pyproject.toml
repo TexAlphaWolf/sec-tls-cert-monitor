@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "tlswatch"
-version = "1.0.0"
+version = "1.0.1"
 description = "TLS certificate and configuration monitor: expiry, chain, protocols and weak ciphers for a list of hosts, graded A to F, with a Prometheus exporter."
 readme = "README.md"
 license = { text = "MIT" }
