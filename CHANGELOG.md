@@ -2,7 +2,9 @@
 
 ## 1.0.1
 
-The weekly Live check against badssl.com no longer fails when one of its hosts is down. An unreachable host is tried again after 30 seconds; if it is still unreachable its case is reported as skipped. The run fails only when a reachable host contradicts what it is built to show, or when no host can be reached at all. No change to tlswatch itself.
+tlswatch: when the verifying handshake fails for a reason other than the certificate (the server closed the connection, a timeout), it is tried once more after a second before the host gets a `verification-failed` finding. The server answered a moment before, so such a failure is usually a dropped connection, not a property of the server.
+
+Live check against badssl.com: a host that is unreachable, or whose verifying handshake breaks off, is tried again after 30 seconds; if it still is, its case is reported as skipped instead of failed. The run fails only when a reachable host contradicts what it is built to show, or when no host can be reached at all. It also opens fewer connections at once (3 hosts in parallel instead of 6), because badssl.com drops connections under load.
 
 ## 1.0.0
 

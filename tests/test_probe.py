@@ -339,3 +339,47 @@ def test_local_capabilities_cover_every_probe():
     capabilities = probe.local_capabilities()
     assert set(capabilities) == set(probe.PROTOCOLS) | {n for n, _ in probe.CIPHER_CLASSES}
     assert capabilities["TLSv1.2"] and capabilities["TLSv1.3"]
+
+
+def _flaky_connect(failures):
+    """A stand-in for probe._connect that fails `failures` times, then succeeds."""
+    calls = []
+
+    def fake(target, context, timeout, **kw):
+        calls.append(1)
+        if len(calls) <= failures:
+            raise ConnectionResetError("connection reset by peer")
+
+    return fake, calls
+
+
+def test_a_verifying_handshake_dropped_once_is_tried_again(monkeypatch):
+    fake, calls = _flaky_connect(1)
+    monkeypatch.setattr(probe, "_connect", fake)
+    monkeypatch.setattr(probe, "VERIFY_RETRY_AFTER", 0)
+    result = probe.verify(Target("example.test"), timeout=1)
+    assert result.ok and len(calls) == 2
+
+
+def test_a_verifying_handshake_dropped_twice_is_reported_with_the_reason(monkeypatch):
+    fake, calls = _flaky_connect(5)
+    monkeypatch.setattr(probe, "_connect", fake)
+    monkeypatch.setattr(probe, "VERIFY_RETRY_AFTER", 0)
+    result = probe.verify(Target("example.test"), timeout=1)
+    assert (result.ok, result.verdict, result.code) == (False, "invalid", None)
+    assert "connection closed" in result.message and len(calls) == 2
+
+
+def test_a_certificate_verdict_is_not_retried(monkeypatch):
+    calls = []
+
+    def fake(target, context, timeout, **kw):
+        calls.append(1)
+        exc = ssl.SSLCertVerificationError("certificate verify failed")
+        exc.verify_code = 18
+        exc.verify_message = "self-signed certificate"
+        raise exc
+
+    monkeypatch.setattr(probe, "_connect", fake)
+    result = probe.verify(Target("example.test"), timeout=1)
+    assert (result.verdict, len(calls)) == ("self_signed", 1)

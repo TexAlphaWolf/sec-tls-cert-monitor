@@ -6,8 +6,9 @@ Needs internet access. It asserts only what each host is built to demonstrate an
 rest for a human to read. The run is not part of the normal CI because it depends on a third
 party staying up; the Live workflow runs it weekly.
 
-A host that cannot be reached is tried once more after a pause; if it is still unreachable its
-case is skipped, not failed: an outage at badssl.com says nothing about tlswatch. The run fails
+A host that cannot be reached, or whose verifying handshake breaks off for a reason other than
+the certificate, is tried once more after a pause; if it is still unreachable its case is
+skipped, not failed: an outage at badssl.com says nothing about tlswatch. The run fails
 only when a reachable host contradicts what it is built to show, or when no host could be
 reached at all.
 """
@@ -104,21 +105,33 @@ CASES = [
 
 
 RETRY_AFTER = 30  # seconds before an unreachable host is tried again
+# badssl.com drops connections when too many arrive at once; each host takes about a dozen.
+WORKERS = 3
+
+
+def unreachable(report: HostReport) -> bool:
+    """No answer, or the verifying handshake failed for a reason that is not the certificate.
+
+    The second kind decides whether a case passes (a dropped connection there hides the
+    certificate verdict the host is built to show), so it is treated like the first.
+    """
+    v = report.verification
+    return bool(report.error) or (v is not None and not v.ok and v.code is None)
 
 
 def main() -> int:
     targets = [parse_target(c.target) for c in CASES]
-    reports = scan_all(targets, workers=6, timeout=15)
+    reports = scan_all(targets, workers=WORKERS, timeout=15)
     again = [
         i
         for i, (c, r) in enumerate(zip(CASES, reports, strict=True))
-        if r.error and not c.informational
+        if unreachable(r) and not c.informational
     ]
     if again:
         print(f"{len(again)} host(s) unreachable; trying them again in {RETRY_AFTER} s")
         time.sleep(RETRY_AFTER)
         for i, report in zip(
-            again, scan_all([targets[i] for i in again], workers=6, timeout=15), strict=True
+            again, scan_all([targets[i] for i in again], workers=WORKERS, timeout=15), strict=True
         ):
             reports[i] = report
     failures = 0
@@ -127,10 +140,11 @@ def main() -> int:
     print(f"{'host':<34} {'grade':>5}  result")
     for case, report in zip(CASES, reports, strict=True):
         found = {f.id for f in report.findings}
-        if report.error and not case.informational:
+        if unreachable(report) and not case.informational:
             skipped += 1
             print(f"{case.target:<34} {'-':>5}  skipped: unreachable twice  ({case.what})")
-            print(f"{'':<42}{report.error}")
+            why = report.error or (report.verification.message if report.verification else "")
+            print(f"{'':<42}{why}")
             continue
         problems = []
         if case.any_of and not (case.any_of & found):

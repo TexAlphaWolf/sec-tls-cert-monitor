@@ -162,23 +162,37 @@ def describe_error(exc: BaseException) -> str:
     return f"{type(exc).__name__}: {exc}"
 
 
+VERIFY_RETRY_AFTER = 1.0  # seconds before a verifying handshake that failed oddly is tried again
+
+
 def verify(target: Target, timeout: float) -> Verification:
-    """Does a normal, verifying client accept this server? And if not, why?"""
-    try:
-        _connect(target, _verifying_context(target.ca_file), timeout)
-    except ssl.SSLCertVerificationError as exc:
-        code = exc.verify_code
-        return Verification(
-            ok=False,
-            verdict=_VERDICTS.get(code, "invalid"),
-            message=exc.verify_message or str(exc),
-            code=code,
-        )
-    except (OSError, ssl.SSLError, ProbeError) as exc:
-        # Reachable a moment ago (the unverified handshake worked), so this is a different
-        # kind of failure; report it as invalid rather than guess.
-        return Verification(ok=False, verdict="invalid", message=describe_error(exc))
-    return Verification(ok=True, verdict="valid")
+    """Does a normal, verifying client accept this server? And if not, why?
+
+    The server answered a moment ago (the unverified handshake worked), so a verifying handshake
+    that fails for a reason other than the certificate is more often a dropped connection than a
+    property of the server. It is tried once more before it is reported.
+    """
+    failure: BaseException | None = None
+    for attempt in range(2):
+        if attempt:
+            time.sleep(VERIFY_RETRY_AFTER)
+        try:
+            _connect(target, _verifying_context(target.ca_file), timeout)
+        except ssl.SSLCertVerificationError as exc:
+            code = exc.verify_code
+            return Verification(
+                ok=False,
+                verdict=_VERDICTS.get(code, "invalid"),
+                message=exc.verify_message or str(exc),
+                code=code,
+            )
+        except (OSError, ssl.SSLError, ProbeError) as exc:
+            failure = exc
+            continue
+        return Verification(ok=True, verdict="valid")
+    assert failure is not None
+    # Not a certificate verdict: report it as invalid rather than guess, with the reason.
+    return Verification(ok=False, verdict="invalid", message=describe_error(failure))
 
 
 def classify_failure(exc: BaseException) -> Outcome:
